@@ -28,6 +28,8 @@ struct MeetingNotesEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? PasteImageTextView else { return }
         textView.onPasteImage = onPasteImage
+        // 中文/日文等輸入法組字期間不可覆寫 textView.string，否則會打斷正在輸入的字。
+        guard !textView.hasMarkedText() else { return }
         if textView.string != text {
             textView.string = text
         }

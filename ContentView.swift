@@ -114,7 +114,14 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         if let timestamp = exportTranscript() {
             minutesTask = Task { await generateMinutes(timestamp: timestamp) }
         } else if subtitleHistory.isEmpty {
-            status = "已停止"
+            if meetingNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                status = "已停止"
+            } else {
+                // 沒有逐字稿內容（例如尚未成功轉出任何一句字幕），但使用者已經寫了筆記／貼了圖，
+                // 仍然要產生會議記錄網頁，否則筆記和圖片會完全沒有被匯出。
+                let timestamp = ensureSessionTimestamp()
+                exportWebPage(timestamp: timestamp)
+            }
         }
     }
 
@@ -252,18 +259,20 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
             sections.append(("會議筆記", notesHTML))
         }
 
-        var transcriptLines: [String] = []
-        for line in subtitleHistory {
-            if !line.originalText.isEmpty {
-                transcriptLines.append("> \(line.originalText)")
+        if !subtitleHistory.isEmpty {
+            var transcriptLines: [String] = []
+            for line in subtitleHistory {
+                if !line.originalText.isEmpty {
+                    transcriptLines.append("> \(line.originalText)")
+                }
+                if !line.translatedText.isEmpty {
+                    transcriptLines.append(line.translatedText)
+                }
+                transcriptLines.append("")
             }
-            if !line.translatedText.isEmpty {
-                transcriptLines.append(line.translatedText)
-            }
-            transcriptLines.append("")
+            let transcriptHTML = MarkdownRenderer.renderHTML(transcriptLines.joined(separator: "\n"))
+            sections.append(("雙語逐字稿", transcriptHTML))
         }
-        let transcriptHTML = MarkdownRenderer.renderHTML(transcriptLines.joined(separator: "\n"))
-        sections.append(("雙語逐字稿", transcriptHTML))
 
         let page = MarkdownRenderer.renderFullPage(title: "會議記錄 \(timestamp)", sections: sections)
 
