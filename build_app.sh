@@ -38,7 +38,10 @@ swiftc \
   GeminiLiveConnection.swift \
   FloatingSubtitleWindow.swift \
   GeminiSummaryService.swift \
-  MeetingMinutesView.swift
+  MeetingMinutesView.swift \
+  MarkdownRenderer.swift \
+  MeetingNotesEditor.swift \
+  NotesPreviewView.swift
 
 if [ $? -ne 0 ]; then
   echo "❌ 編譯失敗！"
