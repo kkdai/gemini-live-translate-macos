@@ -293,8 +293,9 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
 
 struct ContentView: View {
     @ObservedObject var viewModel: TranslatorViewModel
-    
+
     var body: some View {
+        HStack(spacing: 0) {
         VStack(spacing: 14) {
             Text("會議即時雙語翻譯工具")
                 .font(.title)
@@ -471,7 +472,35 @@ struct ContentView: View {
             }
             .padding([.horizontal, .bottom])
         }
-        .frame(minWidth: 550, minHeight: 670)
+        .frame(minWidth: 480, maxWidth: .infinity)
+
+        Divider()
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text("會議筆記")
+                .font(.headline)
+                .padding([.top, .horizontal])
+            MeetingNotesEditor(text: $viewModel.meetingNotes, onPasteImage: { image in
+                viewModel.saveNoteImage(image)
+            })
+            .padding(.horizontal)
+            .padding(.bottom)
+        }
+        .frame(minWidth: 320, maxWidth: .infinity)
+
+        Divider()
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text("預覽")
+                .font(.headline)
+                .padding([.top, .horizontal])
+            NotesPreviewView(markdown: viewModel.meetingNotes, baseURL: viewModel.assetsDirectoryURL)
+                .padding(.horizontal)
+                .padding(.bottom)
+        }
+        .frame(minWidth: 320, maxWidth: .infinity)
+        }
+        .frame(minWidth: 1200, minHeight: 700)
         .onAppear {
             viewModel.refreshApps()
         }
