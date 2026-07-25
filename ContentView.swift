@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 @preconcurrency import ScreenCaptureKit
 
 struct SubtitleLine: Identifiable, Equatable {
@@ -30,6 +31,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     @Published var isGeneratingMinutes: Bool = false
     @Published var showMinutesSheet: Bool = false
     @Published var minutesFileURL: URL?
+    @Published var meetingNotes: String = ""
+    @Published var assetsDirectoryURL: URL?
 
     private let captureManager = AudioCaptureManager()
     private let playbackManager = AudioPlaybackManager()
@@ -88,6 +91,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         isGeneratingMinutes = false
         showMinutesSheet = false
         sessionTimestamp = nil
+        assetsDirectoryURL = nil
         _ = ensureSessionTimestamp()
 
         // 1. 初始化連線 (使用用戶輸入的模型)
@@ -123,6 +127,42 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         let timestamp = formatter.string(from: Date())
         sessionTimestamp = timestamp
         return timestamp
+    }
+
+    func saveNoteImage(_ image: NSImage) -> String? {
+        guard let tiffData = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiffData),
+              let pngData = bitmap.representation(using: .png, properties: [:])
+        else {
+            return nil
+        }
+
+        let timestamp = ensureSessionTimestamp()
+        let assetsURL: URL
+        if let existing = assetsDirectoryURL {
+            assetsURL = existing
+        } else {
+            let url = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Desktop")
+                .appendingPathComponent("meeting-\(timestamp)-assets")
+            do {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            } catch {
+                return nil
+            }
+            assetsDirectoryURL = url
+            assetsURL = url
+        }
+
+        let filename = "img-\(UUID().uuidString).png"
+        let fileURL = assetsURL.appendingPathComponent(filename)
+        do {
+            try pngData.write(to: fileURL)
+        } catch {
+            return nil
+        }
+
+        return "meeting-\(timestamp)-assets/\(filename)"
     }
 
     @discardableResult
