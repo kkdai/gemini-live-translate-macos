@@ -34,7 +34,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     private let captureManager = AudioCaptureManager()
     private let playbackManager = AudioPlaybackManager()
     private var geminiConnection: GeminiLiveConnection?
-    
+    private var minutesTask: Task<Void, Never>?
+
     init() {
         captureManager.delegate = self
         if let savedKey = UserDefaults.standard.string(forKey: "GeminiAPIKey") {
@@ -80,7 +81,12 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         isRunning = true
         currentLine = SubtitleLine()
         subtitleHistory = []
-        
+
+        minutesTask?.cancel()
+        minutesTask = nil
+        isGeneratingMinutes = false
+        showMinutesSheet = false
+
         // 1. 初始化連線 (使用用戶輸入的模型)
         geminiConnection = GeminiLiveConnection(apiKey: apiKey, modelName: selectedModel)
         geminiConnection?.delegate = self
@@ -99,8 +105,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         geminiConnection = nil
         playbackManager.stop()
         if let timestamp = exportTranscript() {
-            Task { await generateMinutes(timestamp: timestamp) }
-        } else {
+            minutesTask = Task { await generateMinutes(timestamp: timestamp) }
+        } else if subtitleHistory.isEmpty {
             status = "已停止"
         }
     }
@@ -149,7 +155,6 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     private func generateMinutes(timestamp: String) async {
         let transcript = subtitleHistory.map { $0.translatedText }.joined(separator: "\n")
         guard transcript.count >= 30 else {
-            status = "已停止"
             return
         }
 
@@ -158,6 +163,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
 
         do {
             let result = try await GeminiSummaryService.generateMinutes(apiKey: apiKey, transcript: transcript)
+            guard !Task.isCancelled else { return }
 
             let filename = "meeting-\(timestamp)-minutes.md"
             let desktopURL = FileManager.default.homeDirectoryForCurrentUser
@@ -172,6 +178,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
             self.showMinutesSheet = true
             self.status = "會議記錄已儲存：~/Desktop/\(filename)"
         } catch {
+            guard !Task.isCancelled else { return }
             self.isGeneratingMinutes = false
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             self.status = "會議記錄產生失敗：\(message)（逐字稿已保存）"
