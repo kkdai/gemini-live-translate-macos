@@ -35,6 +35,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     private let playbackManager = AudioPlaybackManager()
     private var geminiConnection: GeminiLiveConnection?
     private var minutesTask: Task<Void, Never>?
+    private var sessionTimestamp: String?
 
     init() {
         captureManager.delegate = self
@@ -86,6 +87,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         minutesTask = nil
         isGeneratingMinutes = false
         showMinutesSheet = false
+        sessionTimestamp = nil
+        _ = ensureSessionTimestamp()
 
         // 1. 初始化連線 (使用用戶輸入的模型)
         geminiConnection = GeminiLiveConnection(apiKey: apiKey, modelName: selectedModel)
@@ -111,14 +114,22 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         }
     }
 
+    private func ensureSessionTimestamp() -> String {
+        if let existing = sessionTimestamp {
+            return existing
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HH-mm"
+        let timestamp = formatter.string(from: Date())
+        sessionTimestamp = timestamp
+        return timestamp
+    }
+
     @discardableResult
     private func exportTranscript() -> String? {
         guard !subtitleHistory.isEmpty else { return nil }
 
-        let now = Date()
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd-HH-mm"
-        let timestamp = formatter.string(from: now)
+        let timestamp = ensureSessionTimestamp()
         let filename = "meeting-\(timestamp).md"
 
         let desktopURL = FileManager.default.homeDirectoryForCurrentUser
@@ -127,7 +138,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
 
         let displayFormatter = DateFormatter()
         displayFormatter.dateFormat = "yyyy-MM-dd HH:mm"
-        let displayDate = displayFormatter.string(from: now)
+        let displayDate = displayFormatter.string(from: Date())
 
         var lines = ["# 會議翻譯記錄", "日期：\(displayDate)", "", "---", ""]
         for line in subtitleHistory {
