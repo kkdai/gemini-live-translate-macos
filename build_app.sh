@@ -36,7 +36,9 @@ swiftc \
   AudioCaptureManager.swift \
   AudioPlaybackManager.swift \
   GeminiLiveConnection.swift \
-  FloatingSubtitleWindow.swift
+  FloatingSubtitleWindow.swift \
+  GeminiSummaryService.swift \
+  MeetingMinutesView.swift
 
 if [ $? -ne 0 ]; then
   echo "❌ 編譯失敗！"
