@@ -57,4 +57,32 @@ enum GeminiSummaryService {
             throw GeminiSummaryError.decodingFailed(error.localizedDescription)
         }
     }
+
+    static func renderMarkdown(_ minutes: MeetingMinutes) -> String {
+        var lines = ["# 會議記錄", "", "## 摘要", minutes.summary, "", "## 討論重點"]
+
+        if minutes.keyPoints.isEmpty {
+            lines.append("（無）")
+        } else {
+            lines.append(contentsOf: minutes.keyPoints.map { "- \($0)" })
+        }
+
+        lines.append("")
+        lines.append("## 待辦事項")
+
+        if minutes.actionItems.isEmpty {
+            lines.append("（無明確待辦事項）")
+        } else {
+            for item in minutes.actionItems {
+                var line = "- [ ] \(item.task)"
+                var meta: [String] = []
+                if let owner = item.owner { meta.append("負責人：\(owner)") }
+                if let deadline = item.deadline { meta.append("期限：\(deadline)") }
+                if !meta.isEmpty { line += "（\(meta.joined(separator: "，"))）" }
+                lines.append(line)
+            }
+        }
+
+        return lines.joined(separator: "\n")
+    }
 }
