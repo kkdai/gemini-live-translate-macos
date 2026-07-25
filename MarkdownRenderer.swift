@@ -147,22 +147,38 @@ enum MarkdownRenderer {
     }
 
     private static func renderInline(_ text: String) -> String {
+        var placeholders: [String: String] = [:]
+        var counter = 0
+
+        func makePlaceholder(_ html: String) -> String {
+            let token = "\u{E000}\(counter)\u{E001}"
+            counter += 1
+            placeholders[token] = html
+            return token
+        }
+
         var result = escapeHTML(text)
+
+        result = replacePattern(in: result, pattern: #"`([^`]+)`"#) { groups in
+            makePlaceholder("<code>\(groups[1])</code>")
+        }
         result = replacePattern(in: result, pattern: #"!\[([^\]]*)\]\(([^)]+)\)"#) { groups in
-            "<img src=\"\(groups[2])\" alt=\"\(groups[1])\">"
+            makePlaceholder("<img src=\"\(groups[2])\" alt=\"\(groups[1])\">")
         }
         result = replacePattern(in: result, pattern: #"\[([^\]]*)\]\(([^)]+)\)"#) { groups in
-            "<a href=\"\(groups[2])\">\(groups[1])</a>"
+            makePlaceholder("<a href=\"\(groups[2])\">\(groups[1])</a>")
         }
         result = replacePattern(in: result, pattern: #"\*\*([^*]+)\*\*"#) { groups in
             "<strong>\(groups[1])</strong>"
         }
-        result = replacePattern(in: result, pattern: #"`([^`]+)`"#) { groups in
-            "<code>\(groups[1])</code>"
-        }
         result = replacePattern(in: result, pattern: #"\*([^*]+)\*"#) { groups in
             "<em>\(groups[1])</em>"
         }
+
+        for (token, html) in placeholders {
+            result = result.replacingOccurrences(of: token, with: html)
+        }
+
         return result
     }
 
@@ -191,5 +207,6 @@ enum MarkdownRenderer {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }
