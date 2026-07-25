@@ -164,7 +164,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
                 .appendingPathComponent("Desktop")
                 .appendingPathComponent(filename)
             let markdown = GeminiSummaryService.renderMarkdown(result)
-            try? markdown.write(to: desktopURL, atomically: true, encoding: .utf8)
+            try markdown.write(to: desktopURL, atomically: true, encoding: .utf8)
 
             self.minutes = result
             self.minutesFileURL = desktopURL
