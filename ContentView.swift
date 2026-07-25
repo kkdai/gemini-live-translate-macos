@@ -90,6 +90,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         minutesTask = nil
         isGeneratingMinutes = false
         showMinutesSheet = false
+        minutes = nil
+        minutesFileURL = nil
         sessionTimestamp = nil
         assetsDirectoryURL = nil
         _ = ensureSessionTimestamp()
