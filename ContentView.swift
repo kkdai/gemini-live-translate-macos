@@ -26,7 +26,11 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     @Published var isRunning = false
     @Published var showBilingual = true         // 是否顯示中英雙語對照字幕
     @Published var enableVoiceTranslation = true // 是否播放即時中文語音同聲傳譯
-    
+    @Published var minutes: MeetingMinutes?
+    @Published var isGeneratingMinutes: Bool = false
+    @Published var showMinutesSheet: Bool = false
+    @Published var minutesFileURL: URL?
+
     private let captureManager = AudioCaptureManager()
     private let playbackManager = AudioPlaybackManager()
     private var geminiConnection: GeminiLiveConnection?
@@ -94,14 +98,16 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         geminiConnection?.disconnect()
         geminiConnection = nil
         playbackManager.stop()
-        if !exportTranscript() {
+        if let timestamp = exportTranscript() {
+            Task { await generateMinutes(timestamp: timestamp) }
+        } else {
             status = "已停止"
         }
     }
 
     @discardableResult
-    private func exportTranscript() -> Bool {
-        guard !subtitleHistory.isEmpty else { return false }
+    private func exportTranscript() -> String? {
+        guard !subtitleHistory.isEmpty else { return nil }
 
         let now = Date()
         let formatter = DateFormatter()
@@ -135,10 +141,43 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
             self.status = "已儲存：~/Desktop/\(filename)"
         } catch {
             self.status = "匯出失敗：\(error.localizedDescription)"
+            return nil
         }
-        return true
+        return timestamp
     }
-    
+
+    private func generateMinutes(timestamp: String) async {
+        let transcript = subtitleHistory.map { $0.translatedText }.joined(separator: "\n")
+        guard transcript.count >= 30 else {
+            status = "已停止"
+            return
+        }
+
+        isGeneratingMinutes = true
+        status = "正在整理會議記錄..."
+
+        do {
+            let result = try await GeminiSummaryService.generateMinutes(apiKey: apiKey, transcript: transcript)
+
+            let filename = "meeting-\(timestamp)-minutes.md"
+            let desktopURL = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Desktop")
+                .appendingPathComponent(filename)
+            let markdown = GeminiSummaryService.renderMarkdown(result)
+            try? markdown.write(to: desktopURL, atomically: true, encoding: .utf8)
+
+            self.minutes = result
+            self.minutesFileURL = desktopURL
+            self.isGeneratingMinutes = false
+            self.showMinutesSheet = true
+            self.status = "會議記錄已儲存：~/Desktop/\(filename)"
+        } catch {
+            self.isGeneratingMinutes = false
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            self.status = "會議記錄產生失敗：\(message)（逐字稿已保存）"
+        }
+    }
+
     // MARK: - AudioCaptureDelegate
     func didCaptureAudioData(_ data: Data) {
         geminiConnection?.sendAudioChunk(data)
@@ -377,6 +416,22 @@ struct ContentView: View {
         .frame(minWidth: 550, minHeight: 670)
         .onAppear {
             viewModel.refreshApps()
+        }
+        .overlay(alignment: .bottom) {
+            if viewModel.isGeneratingMinutes {
+                Text("正在整理會議記錄...")
+                    .font(.caption)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color(NSColor.windowBackgroundColor).opacity(0.9))
+                    .cornerRadius(8)
+                    .padding(.bottom, 8)
+            }
+        }
+        .sheet(isPresented: $viewModel.showMinutesSheet) {
+            if let minutes = viewModel.minutes {
+                MeetingMinutesView(minutes: minutes, savedFileURL: viewModel.minutesFileURL)
+            }
         }
     }
 }
