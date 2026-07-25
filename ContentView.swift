@@ -206,6 +206,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     private func generateMinutes(timestamp: String) async {
         let transcript = subtitleHistory.map { $0.translatedText }.joined(separator: "\n")
         guard transcript.count >= 30 else {
+            exportWebPage(timestamp: timestamp)
             return
         }
 
@@ -233,6 +234,50 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
             self.isGeneratingMinutes = false
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             self.status = "會議記錄產生失敗：\(message)（逐字稿已保存）"
+        }
+
+        exportWebPage(timestamp: timestamp)
+    }
+
+    private func exportWebPage(timestamp: String) {
+        var sections: [(heading: String, html: String)] = []
+
+        if let minutes = self.minutes {
+            let minutesHTML = MarkdownRenderer.renderHTML(GeminiSummaryService.renderMarkdown(minutes))
+            sections.append(("AI 會議摘要", minutesHTML))
+        }
+
+        if !meetingNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let notesHTML = MarkdownRenderer.renderHTML(meetingNotes)
+            sections.append(("會議筆記", notesHTML))
+        }
+
+        var transcriptLines: [String] = []
+        for line in subtitleHistory {
+            if !line.originalText.isEmpty {
+                transcriptLines.append("> \(line.originalText)")
+            }
+            if !line.translatedText.isEmpty {
+                transcriptLines.append(line.translatedText)
+            }
+            transcriptLines.append("")
+        }
+        let transcriptHTML = MarkdownRenderer.renderHTML(transcriptLines.joined(separator: "\n"))
+        sections.append(("雙語逐字稿", transcriptHTML))
+
+        let page = MarkdownRenderer.renderFullPage(title: "會議記錄 \(timestamp)", sections: sections)
+
+        let filename = "meeting-\(timestamp).html"
+        let desktopURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop")
+            .appendingPathComponent(filename)
+
+        do {
+            try page.write(to: desktopURL, atomically: true, encoding: .utf8)
+            self.status = "已產生會議記錄網頁：~/Desktop/\(filename)"
+        } catch {
+            // 網頁匯出失敗時保留先前的狀態訊息（逐字稿／AI 摘要已各自成功保存），
+            // 這是附加的便利功能，失敗不應該掩蓋前面已經成功的訊息。
         }
     }
 
