@@ -2,6 +2,7 @@ import Foundation
 
 protocol GeminiLiveConnectionDelegate: AnyObject {
     func didReceiveInputTranscription(_ text: String)
+    func didReceiveInterimInputTranscription(_ text: String)
     func didReceiveOutputTranscription(_ text: String)
     func didReceiveAudioData(_ data: Data)
     func didUpdateConnectionStatus(_ status: String)
@@ -23,6 +24,7 @@ class GeminiLiveConnection: NSObject, URLSessionWebSocketDelegate {
 
     private let apiKey: String
     private let modelName: String
+    private let mode: LiveMode
 
     private let host = "generativelanguage.googleapis.com"
     private let path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -35,6 +37,7 @@ class GeminiLiveConnection: NSObject, URLSessionWebSocketDelegate {
     init(apiKey: String, modelName: String) {
         self.apiKey = apiKey
         self.modelName = modelName
+        self.mode = LiveMode.from(modelName: modelName)
         super.init()
     }
 
@@ -196,42 +199,7 @@ class GeminiLiveConnection: NSObject, URLSessionWebSocketDelegate {
 
     // 必須在 stateQueue 上執行
     private func sendSetupConfig(on task: URLSessionWebSocketTask) {
-        let isTranslateModel = modelName.contains("live-translate")
-
-        var setupMessage: [String: Any] = [:]
-
-        if isTranslateModel {
-            setupMessage = [
-                "setup": [
-                    "model": "models/\(modelName)",
-                    "inputAudioTranscription": [:],
-                    "outputAudioTranscription": [:],
-                    "generationConfig": [
-                        "responseModalities": ["AUDIO"],
-                        "translationConfig": [
-                            "targetLanguageCode": "zh-TW",
-                            "echoTargetLanguage": true
-                        ]
-                    ]
-                ]
-            ]
-        } else {
-            setupMessage = [
-                "setup": [
-                    "model": "models/\(modelName)",
-                    "generationConfig": [
-                        "responseModalities": ["AUDIO"]
-                    ],
-                    "systemInstruction": [
-                        "parts": [
-                            [
-                                "text": "你是一個專業的即時口譯機器人。請聽取輸入的音訊(可能是英文、日文等各國語言),並將其即時、通順地翻譯成台灣繁體中文語音輸出。"
-                            ]
-                        ]
-                    ]
-                ]
-            ]
-        }
+        let setupMessage = LiveSetupConfig.make(modelName: modelName)
 
         do {
             let jsonData = try JSONSerialization.data(withJSONObject: setupMessage, options: [])
@@ -250,7 +218,8 @@ class GeminiLiveConnection: NSObject, URLSessionWebSocketDelegate {
                             self.isConnected = true
                             self.reconnectAttempts = 0
                             self.startPingTimer()
-                            DispatchQueue.main.async { self.delegate?.didUpdateConnectionStatus("已連線 (即時翻譯中)") }
+                            let statusText = self.mode == .transcribe ? "已連線 (逐字稿記錄中)" : "已連線 (即時翻譯中)"
+                            DispatchQueue.main.async { self.delegate?.didUpdateConnectionStatus(statusText) }
                         }
                     }
                 }
@@ -295,65 +264,29 @@ class GeminiLiveConnection: NSObject, URLSessionWebSocketDelegate {
 
     // 必須在 stateQueue 上執行
     private func parseServerResponse(_ jsonString: String) {
-        guard let jsonData = jsonString.data(using: .utf8) else { return }
-
-        do {
-            guard let json = try JSONSerialization.jsonObject(with: jsonData, options: []) as? [String: Any] else { return }
-
-            // 處理 GoAway 信號:伺服器即將關閉,提前重連
-            if let goAway = json["goAway"] as? [String: Any] {
-                let timeLeft = goAway["timeLeft"] as? String ?? "未知"
-                print("⚠️ 收到 GoAway 信號,伺服器將在 \(timeLeft) 後關閉連線,提前重連")
+        for event in LiveResponseParser.parse(jsonString, mode: mode) {
+            switch event {
+            // 伺服器即將關閉連線,提前重連
+            case .goAway(let timeLeft):
+                print("⚠️ 收到 GoAway 信號,伺服器將在 \(timeLeft ?? "未知") 後關閉連線,提前重連")
                 DispatchQueue.main.async {
                     self.delegate?.didUpdateConnectionStatus("重新連線中... (Session 到期)")
                 }
                 scheduleReconnect()
                 return
+
+            case .interimInputTranscription(let text):
+                DispatchQueue.main.async { self.delegate?.didReceiveInterimInputTranscription(text) }
+
+            case .inputTranscription(let text):
+                DispatchQueue.main.async { self.delegate?.didReceiveInputTranscription(text) }
+
+            case .outputTranscription(let text):
+                DispatchQueue.main.async { self.delegate?.didReceiveOutputTranscription(text) }
+
+            case .audio(let data):
+                DispatchQueue.main.async { self.delegate?.didReceiveAudioData(data) }
             }
-
-            if let serverContent = json["serverContent"] as? [String: Any] {
-
-                // 1. 取得會議原文字幕
-                if let inputTranscription = serverContent["inputTranscription"] as? [String: Any],
-                   let text = inputTranscription["text"] as? String, !text.isEmpty {
-                    DispatchQueue.main.async {
-                        self.delegate?.didReceiveInputTranscription(text)
-                    }
-                }
-
-                // 2. 取得翻譯後繁中字幕
-                if let outputTranscription = serverContent["outputTranscription"] as? [String: Any],
-                   let text = outputTranscription["text"] as? String, !text.isEmpty {
-                    DispatchQueue.main.async {
-                        self.delegate?.didReceiveOutputTranscription(text)
-                    }
-                }
-
-                // 3. 取得翻譯後語音 PCM 資料與通用模型文字
-                if let modelTurn = serverContent["modelTurn"] as? [String: Any],
-                   let parts = modelTurn["parts"] as? [[String: Any]] {
-
-                    for part in parts {
-                        if let inlineData = part["inlineData"] as? [String: Any],
-                           let mimeType = inlineData["mimeType"] as? String, mimeType.hasPrefix("audio/pcm"),
-                           let base64Audio = inlineData["data"] as? String,
-                           let audioData = Data(base64Encoded: base64Audio) {
-
-                            DispatchQueue.main.async {
-                                self.delegate?.didReceiveAudioData(audioData)
-                            }
-                        }
-
-                        if let text = part["text"] as? String, !text.isEmpty {
-                            DispatchQueue.main.async {
-                                self.delegate?.didReceiveOutputTranscription(text)
-                            }
-                        }
-                    }
-                }
-            }
-        } catch {
-            print("解析 Gemini 伺服器回傳失敗: \(error)")
         }
     }
 }

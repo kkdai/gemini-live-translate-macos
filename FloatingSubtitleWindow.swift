@@ -87,23 +87,27 @@ struct FloatingSubtitleView: View {
     @ObservedObject var viewModel: TranslatorViewModel
 
     var body: some View {
+        let line = viewModel.floatingLine
+
         VStack(alignment: .leading, spacing: 6) {
-            if !viewModel.currentLine.originalText.isEmpty {
-                Text(viewModel.currentLine.originalText)
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.6))
+            if !line.original.isEmpty {
+                // 純逐字稿模式沒有中譯，原文就是主角，字級與亮度跟著放大
+                Text(line.original)
+                    .font(.system(size: line.translated.isEmpty ? 18 : 13,
+                                  weight: line.translated.isEmpty ? .bold : .regular))
+                    .foregroundColor(.white.opacity(line.translated.isEmpty ? 1.0 : 0.6))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !viewModel.currentLine.translatedText.isEmpty {
-                Text(viewModel.currentLine.translatedText)
+            if !line.translated.isEmpty {
+                Text(line.translated)
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(.white)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if viewModel.currentLine.originalText.isEmpty && viewModel.currentLine.translatedText.isEmpty {
-                Text("等待翻譯...")
+            if line.original.isEmpty && line.translated.isEmpty {
+                Text(viewModel.isTranscribeMode ? "等待語音..." : "等待翻譯...")
                     .font(.system(size: 15))
                     .foregroundColor(.white.opacity(0.4))
             }

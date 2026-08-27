@@ -1,6 +1,6 @@
 # gemini-live-translate-macos
 
-MeetingTranslator - 一個基於 macOS SwiftUI、原創 ScreenCaptureKit 與 Gemini 3.5 Live (Bi-directional) Translate API 的即時語音會議翻譯與播報工具。
+MeetingTranslator - 一個基於 macOS SwiftUI、原創 ScreenCaptureKit 與 Gemini 3.5 Live (Bi-directional) API 的即時語音會議翻譯、逐字稿與播報工具。
 
 ---
 
@@ -9,6 +9,7 @@ MeetingTranslator - 一個基於 macOS SwiftUI、原創 ScreenCaptureKit 與 Gem
 本專案基於 Google 於 2026 年 6 月 9 日正式發表的全新即時語音翻譯 API 技術開發。詳細資訊可參考以下官方資源：
 - **官方發表部落格**：[Fluid, natural voice translation with Gemini 3.5 Live Translate](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-live-3-5-translate/)
 - **開發者說明文件**：[使用 Gemini Live API 進行即時翻譯](https://ai.google.dev/gemini-api/docs/live-api/live-translate?hl=zh-tw)
+- **即時逐字稿說明文件**：[Live transcription with the Gemini Live API](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe)
 
 ---
 
@@ -18,7 +19,9 @@ MeetingTranslator - 一個基於 macOS SwiftUI、原創 ScreenCaptureKit 與 Gem
 2. **Gemini 3.5 Live Translate 支援**：整合最新 `gemini-3.5-live-translate-preview` 雙向 WebSocket API，實現超低延遲的語音對話式翻譯（落後說話者僅數秒），且保留說話者原本的節奏與語氣。
 3. **繁體中文即時字幕**：透過雙向通道，即時接收 Gemini Live 回傳的語音識別文字與繁中翻譯字幕，並滾動呈現於懸浮視窗中。
 4. **雙聲道音訊口譯播報**：接收 API 回傳的 24kHz Mono 16-bit PCM 翻譯語音，藉由 `AVAudioEngine` 即時播報，讓您邊看會議邊聽實時口譯。
-5. **多聲道安全重採樣**：透過 `AVAudioConverter` 將擷取到的立體聲/多聲道 48kHz 音訊重採樣為符合 API 需求的 16kHz 單聲道 PCM，並採用「雙呼叫 (Double-Call)」動態記憶體分配，避免多聲道資料複製崩潰與靜音的問題。
+5. **純逐字稿模式**：切換到 `gemini-3.5-transcribe-live` 專用轉錄模型後，App 會停用翻譯與語音播報，只輸出高品質原文逐字稿，並支援說話中的 interim 暫定字幕即時刷新。
+6. **會議記錄自動化**：停止後自動把逐字稿存成 Markdown、呼叫 Gemini 產生 AI 摘要與行動項目，再把摘要、你的會議筆記與逐字稿合併匯出成一頁 HTML。
+7. **多聲道安全重採樣**：透過 `AVAudioConverter` 將擷取到的立體聲/多聲道 48kHz 音訊重採樣為符合 API 需求的 16kHz 單聲道 PCM，並採用「雙呼叫 (Double-Call)」動態記憶體分配，避免多聲道資料複製崩潰與靜音的問題。
 
 ---
 
@@ -70,12 +73,11 @@ open MeetingTranslator.app
    - **Interface**: `SwiftUI`
    - **Language**: `Swift`
 4. 建立專案後，在 Xcode 左側導航欄刪除自動產生的 `ContentView.swift` 和 `MeetingTranslatorApp.swift`。
-5. 將本專案目錄下的五個 `.swift` 核心程式碼檔案拖曳匯入至 Xcode 專案中：
-   - [TranslatorApp.swift](file:///Users/al03034132/Documents/gemini-live-api-examples/gemini-live-translate-livekit/swift-demo/TranslatorApp.swift)
-   - [ContentView.swift](file:///Users/al03034132/Documents/gemini-live-api-examples/gemini-live-translate-livekit/swift-demo/ContentView.swift)
-   - [AudioCaptureManager.swift](file:///Users/al03034132/Documents/gemini-live-api-examples/gemini-live-translate-livekit/swift-demo/AudioCaptureManager.swift)
-   - [AudioPlaybackManager.swift](file:///Users/al03034132/Documents/gemini-live-api-examples/gemini-live-translate-livekit/swift-demo/AudioPlaybackManager.swift)
-   - [GeminiLiveConnection.swift](file:///Users/al03034132/Documents/gemini-live-api-examples/gemini-live-translate-livekit/swift-demo/GeminiLiveConnection.swift)
+5. 將本專案目錄下所有核心 `.swift` 檔案拖曳匯入至 Xcode 專案中（與 `build_app.sh` 的清單相同）：
+   `TranslatorApp.swift`、`ContentView.swift`、`AudioCaptureManager.swift`、`AudioPlaybackManager.swift`、
+   `GeminiLiveConnection.swift`、`LiveSetupConfig.swift`、`TranscriptFormatter.swift`、`FloatingSubtitleWindow.swift`、
+   `GeminiSummaryService.swift`、`MeetingMinutesView.swift`、`MarkdownRenderer.swift`、`MeetingNotesEditor.swift`、
+   `NotesPreviewView.swift`
 
 6. **設定最低 macOS 部署版本**：
    - 點擊 Xcode 頂端的 Project 節點。
@@ -100,6 +102,30 @@ open MeetingTranslator.app
    - 第一次執行時，系統會要求「螢幕錄製」隱私權限，請按照指示前往系統設定勾選後重啟 App。
 7. 如果要聽到翻譯出來的繁體中文配音，請開啟「**啟用翻譯音訊播放**」開關。
 8. 當該 App 有人說話或發出聲音時，App 視窗底部將會即時流暢地顯示繁體中文翻譯字幕，且音訊會同步同步播報！
+9. 停止後，逐字稿會存成 `~/Desktop/meeting-<時間>.md`，並自動產生 AI 會議摘要與合併的會議記錄網頁。
+
+### 只要逐字稿、不要翻譯
+
+在模型欄位下方點擊「**3.5-Transcribe-Live**」快捷鈕（或自行輸入 `gemini-3.5-transcribe-live`），App 會自動切換成純逐字稿模式：
+
+- 只輸出原文文字，不翻譯也不播放語音，雙語與語音兩個開關會自動停用。
+- 說話當下會以灰色斜體顯示 interim 暫定字幕，句子定稿後才落進逐字稿。
+- 採用 `SMART` 轉錄模式，會自動去掉 uh / um 這類填充詞並補上格式；語言留空自動偵測。
+- 停止後的匯出與 AI 摘要流程完全相同，摘要會直接拿原文逐字稿去生成，輸出仍是繁體中文。
+
+> ⚠️ `gemini-3.5-transcribe-live` 單次 session 上限 10 分鐘。App 會在收到 `goAway` 時自動重連續接，但重連瞬間可能會漏掉半句。
+
+---
+
+## 🧪 執行測試
+
+本專案沒有使用 SwiftPM／XCTest，測試是把純函式模組與斷言 runner 一起用 `swiftc` 編成執行檔來跑：
+
+```bash
+./run_tests.sh
+```
+
+涵蓋 `LiveSetupConfig`（三種模式的 setup JSON 欄位）、`LiveResponseParser`（interim／final 逐字稿、翻譯字幕、PCM 音訊、GoAway 事件）以及 `TranscriptFormatter`（有無中譯兩種匯出格式、摘要輸入、浮動字幕顯示內容）。修改這些純函式後請先跑過測試再打包。
 
 ---
 
@@ -107,8 +133,10 @@ open MeetingTranslator.app
 
 本專案包含了許多在對接 Gemini Live 雙向 WebSockets API 及 macOS Core Audio 時的實戰排雷：
 
-* **模型名稱限制**：Gemini Live WebSocket 雙向端點（`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`）**不支援** `gemini-3.5-flash`。必須指定 `gemini-3.5-live-translate-preview` 或是 `gemini-2.0-flash-exp` 才能完成連線協定握手（否則會報 `CloseCode 1008`）。
+* **模型名稱限制**：Gemini Live WebSocket 雙向端點（`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`）**不支援** `gemini-3.5-flash`。必須指定 `gemini-3.5-live-translate-preview`、`gemini-3.5-transcribe-live` 或是 `gemini-2.0-flash-exp` 才能完成連線協定握手（否則會報 `CloseCode 1008`）。
 * **JSON Payload 位置陷阱**：在 `v1beta` 的 WebSocket Payload 中，`inputAudioTranscription` 和 `outputAudioTranscription` 控制參數應放在 `setup` 根目錄，而非包在 `generationConfig` 內部，否則會回報 `CloseCode 1007` (Invalid JSON payload... Unknown name at 'setup.generation_config')。
+* **逐字稿模型的欄位差異**：`gemini-3.5-transcribe-live` 必須把 `responseModalities` 設成 `["TEXT"]`，轉錄參數（`languageCodes`、`mode`、`customVocabulary`）放在 `setup.inputAudioTranscription` 之下，另外由 `setup.realtimeInputConfig.automaticActivityDetection` 控制 VAD。這個模型不會回傳 `outputAudioTranscription`，也不要向它要求 AUDIO 模態。
+* **逐字稿模式的重覆字陷阱**：轉錄模型除了 `inputTranscription` 之外，`modelTurn` 的 parts 也可能帶同一段文字。若兩邊都收，同一句話會在字幕與匯出檔中出現兩次，因此本專案在逐字稿模式下只採用 `inputTranscription`。
 * **多聲道 AudioBufferList 記憶體安全**：ScreenCaptureKit 傳回的音訊格式可能是立體聲或多聲道。如果以靜態大小分配 `AudioBufferList`，複製時會造成記憶體不足而截斷成全為 0 的空值（造成 Gemini 沒回應，且日誌印出 `是否為靜音(全0): true`）。本專案實作了**雙呼叫 (Double-Call) 技巧**：先傳入 `nil` 獲取所需 size，再動態分配記憶體與 `memcpy` 拷貝，確保多聲道音訊完整複製並成功降頻轉換。
 
 ---

@@ -1,3 +1,4 @@
 MeetingTranslator.app/
 debug.log
 .DS_Store
+.test-build/

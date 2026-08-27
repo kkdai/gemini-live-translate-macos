@@ -2,12 +2,6 @@ import SwiftUI
 import AppKit
 @preconcurrency import ScreenCaptureKit
 
-struct SubtitleLine: Identifiable, Equatable {
-    let id = UUID()
-    var originalText: String = ""
-    var translatedText: String = ""
-}
-
 @MainActor
 class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegate, @preconcurrency GeminiLiveConnectionDelegate {
     @Published var apiKey: String = ""
@@ -17,6 +11,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     @Published var currentLine = SubtitleLine()
     // 歷史翻譯字幕列表
     @Published var subtitleHistory: [SubtitleLine] = []
+    // 純逐字稿模式下說話中的暫定文字，收到定稿就清空
+    @Published var interimText: String = ""
     
     @Published var shareableApps: [SCRunningApplication] = []
     @Published var selectedApp: SCRunningApplication?
@@ -33,6 +29,16 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     @Published var minutesFileURL: URL?
     @Published var meetingNotes: String = ""
     @Published var assetsDirectoryURL: URL?
+
+    // 純逐字稿模式：只轉文字、不翻譯也不播語音
+    var isTranscribeMode: Bool { LiveMode.from(modelName: selectedModel) == .transcribe }
+
+    // 浮動字幕當下要顯示的一句
+    var floatingLine: (original: String, translated: String) {
+        TranscriptFormatter.liveDisplayLine(history: subtitleHistory,
+                                            current: currentLine,
+                                            interim: interimText)
+    }
 
     private let captureManager = AudioCaptureManager()
     private let playbackManager = AudioPlaybackManager()
@@ -85,6 +91,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         isRunning = true
         currentLine = SubtitleLine()
         subtitleHistory = []
+        interimText = ""
 
         minutesTask?.cancel()
         minutesTask = nil
@@ -113,6 +120,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         geminiConnection?.disconnect()
         geminiConnection = nil
         playbackManager.stop()
+        interimText = ""
         if let timestamp = exportTranscript() {
             minutesTask = Task { await generateMinutes(timestamp: timestamp) }
         } else if subtitleHistory.isEmpty {
@@ -189,18 +197,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         displayFormatter.dateFormat = "yyyy-MM-dd HH:mm"
         let displayDate = displayFormatter.string(from: Date())
 
-        var lines = ["# 會議翻譯記錄", "日期：\(displayDate)", "", "---", ""]
-        for line in subtitleHistory {
-            if !line.originalText.isEmpty {
-                lines.append("> \(line.originalText)")
-            }
-            if !line.translatedText.isEmpty {
-                lines.append(line.translatedText)
-            }
-            lines.append("")
-        }
-
-        let content = lines.joined(separator: "\n")
+        let content = TranscriptFormatter.markdownDocument(lines: subtitleHistory, displayDate: displayDate)
 
         do {
             try content.write(to: desktopURL, atomically: true, encoding: .utf8)
@@ -213,7 +210,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     }
 
     private func generateMinutes(timestamp: String) async {
-        let transcript = subtitleHistory.map { $0.translatedText }.joined(separator: "\n")
+        let transcript = TranscriptFormatter.summaryInput(subtitleHistory)
         guard transcript.count >= 30 else {
             exportWebPage(timestamp: timestamp)
             return
@@ -262,18 +259,8 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         }
 
         if !subtitleHistory.isEmpty {
-            var transcriptLines: [String] = []
-            for line in subtitleHistory {
-                if !line.originalText.isEmpty {
-                    transcriptLines.append("> \(line.originalText)")
-                }
-                if !line.translatedText.isEmpty {
-                    transcriptLines.append(line.translatedText)
-                }
-                transcriptLines.append("")
-            }
-            let transcriptHTML = MarkdownRenderer.renderHTML(transcriptLines.joined(separator: "\n"))
-            sections.append(("雙語逐字稿", transcriptHTML))
+            let transcriptHTML = MarkdownRenderer.renderHTML(TranscriptFormatter.body(subtitleHistory))
+            sections.append((TranscriptFormatter.sectionHeading(subtitleHistory), transcriptHTML))
         }
 
         let page = MarkdownRenderer.renderFullPage(title: "會議記錄 \(timestamp)", sections: sections)
@@ -307,8 +294,21 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     
     // 收到原始會議發言字句 (例如英文)
     func didReceiveInputTranscription(_ text: String) {
+        // 純逐字稿模式的每則 inputTranscription 本身就是一句定稿，
+        // 直接推進歷史即可，不必再靠標點切句。
+        if isTranscribeMode {
+            interimText = ""
+            subtitleHistory.append(SubtitleLine(originalText: text, translatedText: ""))
+            return
+        }
+
         currentLine.originalText += text
         checkAndRotateSubtitle(text: text)
+    }
+
+    // 收到說話中的暫定逐字稿 (只有純逐字稿模式會有)
+    func didReceiveInterimInputTranscription(_ text: String) {
+        interimText = text
     }
     
     // 收到翻譯後的繁中字句
@@ -382,6 +382,11 @@ struct ContentView: View {
                             .font(.caption)
                             .foregroundColor(.blue)
                         
+                        Button("3.5-Transcribe-Live") { viewModel.selectedModel = "gemini-3.5-transcribe-live" }
+                            .buttonStyle(BorderlessButtonStyle())
+                            .font(.caption)
+                            .foregroundColor(.blue)
+
                         Button("2.0-Flash-Exp") { viewModel.selectedModel = "gemini-2.0-flash-exp" }
                             .buttonStyle(BorderlessButtonStyle())
                             .font(.caption)
@@ -423,9 +428,11 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("顯示雙語對照 (原文/中文)", isOn: $viewModel.showBilingual)
                         .toggleStyle(CheckboxToggleStyle())
-                    
+                        .disabled(viewModel.isTranscribeMode)
+
                     Toggle("啟用中文語音播放 (即時同傳) 🔊", isOn: $viewModel.enableVoiceTranslation)
                         .toggleStyle(CheckboxToggleStyle())
+                        .disabled(viewModel.isTranscribeMode)
                 }
                 
                 Spacer()
@@ -434,7 +441,7 @@ struct ContentView: View {
                     Button(action: { viewModel.start() }) {
                         HStack {
                             Image(systemName: "play.fill")
-                            Text("開始即時翻譯")
+                            Text(viewModel.isTranscribeMode ? "開始逐字稿" : "開始即時翻譯")
                         }
                         .padding(.vertical, 8)
                         .padding(.horizontal, 20)
@@ -446,7 +453,7 @@ struct ContentView: View {
                     Button(action: { viewModel.stop() }) {
                         HStack {
                             Image(systemName: "stop.fill")
-                            Text("停止翻譯")
+                            Text(viewModel.isTranscribeMode ? "停止逐字稿" : "停止翻譯")
                         }
                         .padding(.vertical, 8)
                         .padding(.horizontal, 20)
@@ -472,7 +479,7 @@ struct ContentView: View {
                     Spacer()
                 }
                 
-                Text("即時翻譯字幕:")
+                Text(viewModel.isTranscribeMode ? "即時逐字稿:" : "即時翻譯字幕:")
                     .font(.headline)
                 
                 ScrollViewReader { proxy in
@@ -480,14 +487,19 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             ForEach(viewModel.subtitleHistory) { line in
                                 VStack(alignment: .leading, spacing: 4) {
-                                    if viewModel.showBilingual && !line.originalText.isEmpty {
+                                    if !line.originalText.isEmpty,
+                                       viewModel.showBilingual || line.translatedText.isEmpty {
                                         Text(line.originalText)
-                                            .foregroundColor(.gray)
-                                            .font(.system(size: 14, design: .monospaced))
+                                            .foregroundColor(line.translatedText.isEmpty ? .primary : .gray)
+                                            .font(.system(size: line.translatedText.isEmpty ? 16 : 14,
+                                                          weight: line.translatedText.isEmpty ? .medium : .regular,
+                                                          design: .monospaced))
                                     }
-                                    Text(line.translatedText)
-                                        .foregroundColor(.primary)
-                                        .font(.system(size: 16, weight: .medium))
+                                    if !line.translatedText.isEmpty {
+                                        Text(line.translatedText)
+                                            .foregroundColor(.primary)
+                                            .font(.system(size: 16, weight: .medium))
+                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -507,12 +519,22 @@ struct ContentView: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id("currentLine")
+                            } else if !viewModel.interimText.isEmpty {
+                                Text(viewModel.interimText)
+                                    .foregroundColor(.gray)
+                                    .font(.italic(.system(size: 16, design: .monospaced))())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id("currentLine")
                             } else if viewModel.subtitleHistory.isEmpty {
                                 Text("等待音訊輸入... (請確保選擇正確的會議 App 並在該 App 中有聲音播放)")
                                     .foregroundColor(.gray)
                                     .font(.italic(.system(size: 14))())
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
+
+                            Color.clear
+                                .frame(height: 1)
+                                .id("bottomAnchor")
                         }
                         .padding()
                     }
@@ -521,8 +543,11 @@ struct ContentView: View {
                     .border(Color.gray.opacity(0.2), width: 1)
                     .onChange(of: viewModel.subtitleHistory) { _ in
                         withAnimation {
-                            proxy.scrollTo("currentLine", anchor: .bottom)
+                            proxy.scrollTo("bottomAnchor", anchor: .bottom)
                         }
+                    }
+                    .onChange(of: viewModel.interimText) { _ in
+                        proxy.scrollTo("bottomAnchor", anchor: .bottom)
                     }
                 }
             }

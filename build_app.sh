@@ -36,6 +36,8 @@ swiftc \
   AudioCaptureManager.swift \
   AudioPlaybackManager.swift \
   GeminiLiveConnection.swift \
+  LiveSetupConfig.swift \
+  TranscriptFormatter.swift \
   FloatingSubtitleWindow.swift \
   GeminiSummaryService.swift \
   MeetingMinutesView.swift \
