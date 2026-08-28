@@ -118,12 +118,8 @@ enum GeminiTranscribeService {
         }
     }
 
-    static func transcribe(apiKey: String, fileURI: String, mimeType: String) async throws -> [DiarizedSegment] {
-        guard let url = URL(string: endpoint) else {
-            throw GeminiTranscribeError.invalidURL
-        }
-
-        let body: [String: Any] = [
+    static func makeRequestBody(fileURI: String, mimeType: String) -> [String: Any] {
+        return [
             "model": model,
             "input": [
                 [
@@ -134,15 +130,27 @@ enum GeminiTranscribeService {
             ],
             "generation_config": [
                 "transcription_config": [
-                    // 留空自動偵測語言；語者分離只能搭配 verbatim，不能用 smart
+                    // 留空自動偵測語言
                     "language_codes": [String](),
                     "mode": [
+                        // 語者分離只能搭配 verbatim，不能用 smart
                         "type": "verbatim",
-                        "diarization_mode": "speaker"
+                        "diarization_mode": "speaker",
+                        // 語者代號是掛在 word_info 標註上的，不要求字詞層級標註就整份都不會回傳。
+                        // 文件的簡短範例沒有這個欄位，實測少了它就拿不到任何語者資訊。
+                        "timestamp_granularities": ["word"]
                     ]
                 ]
             ]
         ]
+    }
+
+    static func transcribe(apiKey: String, fileURI: String, mimeType: String) async throws -> [DiarizedSegment] {
+        guard let url = URL(string: endpoint) else {
+            throw GeminiTranscribeError.invalidURL
+        }
+
+        let body = makeRequestBody(fileURI: fileURI, mimeType: mimeType)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

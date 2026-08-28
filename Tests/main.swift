@@ -426,6 +426,46 @@ do {
     check(!prompt.contains("會議筆記："), "筆記是空白時不要塞空區塊進 prompt")
 }
 
+// MARK: - 批次轉錄請求（實測發現的兩個問題）
+
+do {
+    let body = GeminiTranscribeService.makeRequestBody(fileURI: "files/abc", mimeType: "audio/wav")
+
+    checkEqual(dig(body, "model") as? String, "gemini-3.5-transcribe", "指定批次轉錄模型")
+    checkEqual(dig(body, "generation_config.transcription_config.mode.type") as? String, "verbatim",
+               "語者分離只能搭配 verbatim")
+    checkEqual(dig(body, "generation_config.transcription_config.mode.diarization_mode") as? String, "speaker",
+               "開啟語者分離")
+    // 實測：少了這個欄位，回應就完全不會帶 word_info 標註，語者代號也就無從取得
+    checkEqual(dig(body, "generation_config.transcription_config.mode.timestamp_granularities") as? [String], ["word"],
+               "要求字詞層級標註，語者代號才會回傳")
+}
+
+do {
+    // 實測回傳的代號是 spk:0、spk:1（冒號、從 0 開始），與文件寫的 spk_1 不同
+    let realResponse = """
+    {"steps":[{"type":"model_output","content":[{"type":"text","text":"忽略",
+    "annotations":[
+      {"type":"word_info","text":"Hi","speaker":"spk:0"},
+      {"type":"word_info","text":"there","speaker":"spk:0"},
+      {"type":"word_info","text":"Hello","speaker":"spk:1"}
+    ]}]}]}
+    """
+    let segments = GeminiTranscribeService.parseDiarized(from: Data(realResponse.utf8))
+    checkEqual(segments.count, 2, "spk:0 與 spk:1 分成兩段")
+    checkEqual(segments.first?.speaker, "spk:0", "保留 API 實際回傳的代號格式")
+
+    checkEqual(
+        TranscriptFormatter.diarizedMarkdown(chunks: [segments], names: [:]),
+        "**語者 1**：Hi there\n\n**語者 2**：Hello\n",
+        "spk:0 顯示為語者 1，不是把原始代號直接印出來")
+
+    checkEqual(
+        TranscriptFormatter.diarizedMarkdown(chunks: [segments], names: ["spk:0": "Evan"]),
+        "**Evan（spk:0）**：Hi there\n\n**語者 2**：Hello\n",
+        "推斷出姓名時仍以實際代號當對應鍵")
+}
+
 // MARK: - 結果
 
 if failures.isEmpty {

@@ -155,6 +155,9 @@ open MeetingTranslator.app
 * **逐字稿模型的欄位差異**：`gemini-3.5-transcribe-live` 必須把 `responseModalities` 設成 `["TEXT"]`，轉錄參數（`languageCodes`、`mode`、`customVocabulary`）放在 `setup.inputAudioTranscription` 之下，另外由 `setup.realtimeInputConfig.automaticActivityDetection` 控制 VAD。這個模型不會回傳 `outputAudioTranscription`，也不要向它要求 AUDIO 模態。
 * **逐字稿模式的重覆字陷阱**：轉錄模型除了 `inputTranscription` 之外，`modelTurn` 的 parts 也可能帶同一段文字。若兩邊都收，同一句話會在字幕與匯出檔中出現兩次，因此本專案在逐字稿模式下只採用 `inputTranscription`。
 * **批次轉錄走的是不同 API**：`gemini-3.5-transcribe` 用的是 Interactions API（`POST /v1beta/interactions`），body 形狀與我們產生會議摘要用的 `generateContent` 完全不同，語者分離設定在 `generation_config.transcription_config.mode`，且只能搭配 `verbatim`——不能同時享受 `smart` 模式去贅詞的好處。
+* **少了 `timestamp_granularities` 就拿不到語者代號**：語者資訊是掛在 `word_info` 標註上的，而字詞層級標註要在 `mode` 裡明確要求 `"timestamp_granularities": ["word"]` 才會回傳。官方文件的簡短範例沒有這個欄位，照著寫的話 API 會正常回傳逐字稿、不報任何錯，但整份回應完全沒有 annotations，語者分離等於沒開。
+* **語者代號的實際格式是 `spk:0`**：文件寫的是 `spk_1`、`spk_2`，實測回傳的是 `spk:0`、`spk:1`（冒號、從 0 開始）。因此本專案不解析代號裡的數字，改用語者在該段落中第一次出現的順序來編號顯示。
+* **REST 端點只吃 snake_case**：`generationConfig` 會被回 `Unknown parameter 'generationConfig'. Did you mean 'generation_config'?`。好消息是它會明確報錯，不會默默忽略。
 * **語者代號不跨段互通**：切段轉錄時，第 2 段的 `spk_1` 不保證是第 1 段的 `spk_1`。本專案在切過段時會把段號併進代號（`第2段-spk_1`），讓匯出與 AI 姓名推斷共用同一套代號詞彙，避免把兩個人當成同一人。
 * **多聲道 AudioBufferList 記憶體安全**：ScreenCaptureKit 傳回的音訊格式可能是立體聲或多聲道。如果以靜態大小分配 `AudioBufferList`，複製時會造成記憶體不足而截斷成全為 0 的空值（造成 Gemini 沒回應，且日誌印出 `是否為靜音(全0): true`）。本專案實作了**雙呼叫 (Double-Call) 技巧**：先傳入 `nil` 獲取所需 size，再動態分配記憶體與 `memcpy` 拷貝，確保多聲道音訊完整複製並成功降頻轉換。
 

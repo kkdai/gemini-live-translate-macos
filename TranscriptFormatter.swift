@@ -101,6 +101,8 @@ enum TranscriptFormatter {
         var output: [String] = []
 
         for (index, chunk) in chunks.enumerated() {
+            let order = speakerOrder(in: chunk)
+
             if index > 0 {
                 output.append("---")
                 output.append("")
@@ -113,7 +115,8 @@ enum TranscriptFormatter {
                     output.append(segment.text)
                 } else {
                     let label = qualifiedLabel(chunkIndex: index, chunkCount: chunks.count, speaker: segment.speaker)
-                    output.append("**\(speakerDisplay(label: label, speaker: segment.speaker, names: names))**：\(segment.text)")
+                    let rank = order[segment.speaker] ?? 1
+                    output.append("**\(speakerDisplay(label: label, speaker: segment.speaker, rank: rank, names: names))**：\(segment.text)")
                 }
                 output.append("")
             }
@@ -123,19 +126,23 @@ enum TranscriptFormatter {
     }
 
     /// 推斷出姓名時把代號留在括號裡，讓人一眼看得出這是推斷來的、對不上時也能自己核對
-    static func speakerDisplay(label: String, speaker: String, names: [String: String]) -> String {
+    static func speakerDisplay(label: String, speaker: String, rank: Int, names: [String: String]) -> String {
         if let name = names[label], !name.isEmpty {
             return "\(name)（\(speaker)）"
         }
-        return friendlySpeaker(speaker)
+        return "語者 \(rank)"
     }
 
-    /// spk_2 → 語者 2
-    static func friendlySpeaker(_ speaker: String) -> String {
-        if let range = speaker.range(of: "spk_"), let number = Int(speaker[range.upperBound...]) {
-            return "語者 \(number)"
+    /// 代號的實際格式由 API 決定（實測回傳 spk:0、spk:1，官方文件寫的則是 spk_1），
+    /// 所以不去解析代號裡的數字，改用它在這一段裡第一次出現的順序來編號。
+    static func speakerOrder(in chunk: [DiarizedSegment]) -> [String: Int] {
+        var order: [String: Int] = [:]
+        for segment in chunk where !segment.speaker.isEmpty {
+            if order[segment.speaker] == nil {
+                order[segment.speaker] = order.count + 1
+            }
         }
-        return speaker
+        return order
     }
 
     /// 送去產生 AI 會議記錄的內容：有中譯就用中譯，純逐字稿模式退回原文。
