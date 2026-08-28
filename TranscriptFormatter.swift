@@ -59,6 +59,85 @@ enum TranscriptFormatter {
         return (last.originalText, last.translatedText)
     }
 
+    // MARK: - 語者分離逐字稿
+
+    /// 語者代號在不同段落之間並不互通（第 2 段的 spk_1 不一定是第 1 段的 spk_1），
+    /// 所以只要切過段就把段號併進代號，讓摘要與匯出用同一套代號詞彙。
+    static func qualifiedLabel(chunkIndex: Int, chunkCount: Int, speaker: String) -> String {
+        guard chunkCount > 1 else { return speaker }
+        return "第\(chunkIndex + 1)段-\(speaker)"
+    }
+
+    /// 出現過的所有語者代號，依出現順序排列
+    static func speakerLabels(chunks: [[DiarizedSegment]]) -> [String] {
+        var labels: [String] = []
+        for (index, chunk) in chunks.enumerated() {
+            for segment in chunk where !segment.speaker.isEmpty {
+                let label = qualifiedLabel(chunkIndex: index, chunkCount: chunks.count, speaker: segment.speaker)
+                if !labels.contains(label) { labels.append(label) }
+            }
+        }
+        return labels
+    }
+
+    /// 送去推斷姓名與產生摘要的文字：用代號而非顯示名稱，模型才有東西可以對應回來
+    static func diarizedSummaryInput(chunks: [[DiarizedSegment]]) -> String {
+        var lines: [String] = []
+        for (index, chunk) in chunks.enumerated() {
+            for segment in chunk {
+                if segment.speaker.isEmpty {
+                    lines.append(segment.text)
+                } else {
+                    let label = qualifiedLabel(chunkIndex: index, chunkCount: chunks.count, speaker: segment.speaker)
+                    lines.append("\(label): \(segment.text)")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 匯出用的語者逐字稿。names 是代號到推斷姓名的對應，沒有推斷出來的維持代號。
+    static func diarizedMarkdown(chunks: [[DiarizedSegment]], names: [String: String]) -> String {
+        var output: [String] = []
+
+        for (index, chunk) in chunks.enumerated() {
+            if index > 0 {
+                output.append("---")
+                output.append("")
+                output.append("> 第 \(index + 1) 段（語者代號與前一段不互通）")
+                output.append("")
+            }
+
+            for segment in chunk {
+                if segment.speaker.isEmpty {
+                    output.append(segment.text)
+                } else {
+                    let label = qualifiedLabel(chunkIndex: index, chunkCount: chunks.count, speaker: segment.speaker)
+                    output.append("**\(speakerDisplay(label: label, speaker: segment.speaker, names: names))**：\(segment.text)")
+                }
+                output.append("")
+            }
+        }
+
+        return output.joined(separator: "\n")
+    }
+
+    /// 推斷出姓名時把代號留在括號裡，讓人一眼看得出這是推斷來的、對不上時也能自己核對
+    static func speakerDisplay(label: String, speaker: String, names: [String: String]) -> String {
+        if let name = names[label], !name.isEmpty {
+            return "\(name)（\(speaker)）"
+        }
+        return friendlySpeaker(speaker)
+    }
+
+    /// spk_2 → 語者 2
+    static func friendlySpeaker(_ speaker: String) -> String {
+        if let range = speaker.range(of: "spk_"), let number = Int(speaker[range.upperBound...]) {
+            return "語者 \(number)"
+        }
+        return speaker
+    }
+
     /// 送去產生 AI 會議記錄的內容：有中譯就用中譯，純逐字稿模式退回原文。
     static func summaryInput(_ lines: [SubtitleLine]) -> String {
         return lines

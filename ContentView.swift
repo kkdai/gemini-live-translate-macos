@@ -29,6 +29,11 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
     @Published var minutesFileURL: URL?
     @Published var meetingNotes: String = ""
     @Published var assetsDirectoryURL: URL?
+    // 會後語者分離逐字稿：預設關閉，因為會額外花費與時間
+    @Published var enableDiarization: Bool = false
+    @Published var isDiarizing: Bool = false
+    private var diarizedChunks: [[DiarizedSegment]] = []
+    private var speakerNames: [String: String] = [:]
 
     // 純逐字稿模式：只轉文字、不翻譯也不播語音
     var isTranscribeMode: Bool { LiveMode.from(modelName: selectedModel) == .transcribe }
@@ -42,8 +47,10 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
 
     private let captureManager = AudioCaptureManager()
     private let playbackManager = AudioPlaybackManager()
+    private let wavRecorder = WAVRecorder()
     private var geminiConnection: GeminiLiveConnection?
     private var minutesTask: Task<Void, Never>?
+    private var diarizationTask: Task<Void, Never>?
     private var sessionTimestamp: String?
 
     init() {
@@ -54,6 +61,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         if let savedModel = UserDefaults.standard.string(forKey: "GeminiModel") {
             self.selectedModel = savedModel
         }
+        self.enableDiarization = UserDefaults.standard.bool(forKey: "EnableDiarization")
     }
     
     func refreshApps() {
@@ -86,6 +94,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         
         UserDefaults.standard.set(apiKey, forKey: "GeminiAPIKey")
         UserDefaults.standard.set(selectedModel, forKey: "GeminiModel")
+        UserDefaults.standard.set(enableDiarization, forKey: "EnableDiarization")
         
         status = "連線中..."
         isRunning = true
@@ -95,6 +104,11 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
 
         minutesTask?.cancel()
         minutesTask = nil
+        diarizationTask?.cancel()
+        diarizationTask = nil
+        isDiarizing = false
+        diarizedChunks = []
+        speakerNames = [:]
         isGeneratingMinutes = false
         showMinutesSheet = false
         minutes = nil
@@ -108,7 +122,14 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         geminiConnection?.delegate = self
         geminiConnection?.connect()
         
-        // 2. 開始音訊擷取
+        // 2. 只有要做語者分離時才把音訊同步錄成檔案，平常不佔硬碟
+        if enableDiarization {
+            let recordingURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("meeting-\(ensureSessionTimestamp()).wav")
+            wavRecorder.start(url: recordingURL)
+        }
+
+        // 3. 開始音訊擷取
         Task {
             await captureManager.startCapture(for: app)
         }
@@ -121,6 +142,14 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         geminiConnection = nil
         playbackManager.stop()
         interimText = ""
+
+        // 階段二：語者分離在背景跑，不影響下面既有的匯出與摘要流程
+        let recordingTimestamp = ensureSessionTimestamp()
+        let shouldDiarize = enableDiarization
+        diarizationTask = Task { [weak self] in
+            await self?.finishRecording(timestamp: recordingTimestamp, diarize: shouldDiarize)
+        }
+
         if let timestamp = exportTranscript() {
             minutesTask = Task { await generateMinutes(timestamp: timestamp) }
         } else if subtitleHistory.isEmpty {
@@ -258,6 +287,12 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
             sections.append(("會議筆記", notesHTML))
         }
 
+        if !diarizedChunks.isEmpty {
+            let diarizedHTML = MarkdownRenderer.renderHTML(
+                TranscriptFormatter.diarizedMarkdown(chunks: diarizedChunks, names: speakerNames))
+            sections.append(("語者逐字稿", diarizedHTML))
+        }
+
         if !subtitleHistory.isEmpty {
             let transcriptHTML = MarkdownRenderer.renderHTML(TranscriptFormatter.body(subtitleHistory))
             sections.append((TranscriptFormatter.sectionHeading(subtitleHistory), transcriptHTML))
@@ -279,9 +314,188 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         }
     }
 
+    // MARK: - 階段二：語者分離逐字稿
+
+    /// 收掉錄音檔。沒有要做語者分離就直接刪掉，不留在硬碟上。
+    private func finishRecording(timestamp: String, diarize: Bool) async {
+        guard let recording = await wavRecorder.finish() else { return }
+
+        guard diarize, !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: recording.url)
+            return
+        }
+
+        await runDiarization(timestamp: timestamp, recording: recording)
+    }
+
+    private func runDiarization(timestamp: String, recording: (url: URL, byteCount: Int)) async {
+        let ranges = AudioChunker.chunkRanges(totalBytes: recording.byteCount)
+        guard !ranges.isEmpty else {
+            // 太短的錄音送去轉錄沒有意義
+            try? FileManager.default.removeItem(at: recording.url)
+            return
+        }
+
+        isDiarizing = true
+        var chunks: [[DiarizedSegment]] = []
+
+        for (index, range) in ranges.enumerated() {
+            guard !Task.isCancelled else {
+                isDiarizing = false
+                return
+            }
+
+            status = ranges.count > 1
+                ? "正在轉錄第 \(index + 1)/\(ranges.count) 段音訊..."
+                : "正在轉錄音訊..."
+
+            do {
+                // 只有一段時直接用原檔，不必再複製一份上百 MB 的音訊
+                let chunkURL = ranges.count > 1
+                    ? try makeChunkFile(from: recording.url, range: range, index: index, timestamp: timestamp)
+                    : recording.url
+
+                let uploaded = try await GeminiFilesUploader.upload(
+                    apiKey: apiKey,
+                    fileURL: chunkURL,
+                    mimeType: "audio/wav",
+                    displayName: "meeting-\(timestamp)-\(index + 1)")
+
+                let segments = try await GeminiTranscribeService.transcribe(
+                    apiKey: apiKey, fileURI: uploaded.uri, mimeType: "audio/wav")
+
+                // 用完立刻把雲端副本刪掉，不留著等 48 小時自動過期
+                await GeminiFilesUploader.delete(apiKey: apiKey, name: uploaded.name)
+                if chunkURL != recording.url {
+                    try? FileManager.default.removeItem(at: chunkURL)
+                }
+
+                chunks.append(segments)
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                // 錄音檔刻意保留，讓使用者能自己重試或另行處理
+                status = "語者逐字稿失敗：\(message)（錄音檔保留於 \(recording.url.path)）"
+                isDiarizing = false
+                return
+            }
+        }
+
+        diarizedChunks = chunks
+
+        // 先寫出代號版，就算接下來的姓名推斷失敗，逐字稿本身也保得住
+        writeDiarizedTranscript(timestamp: timestamp)
+
+        await inferSpeakerNamesAndRefreshMinutes(timestamp: timestamp, chunks: chunks)
+
+        exportWebPage(timestamp: timestamp)
+        try? FileManager.default.removeItem(at: recording.url)
+        isDiarizing = false
+    }
+
+    /// 把 PCM 的某一段切成獨立的 WAV 暫存檔
+    private func makeChunkFile(from source: URL, range: Range<Int>, index: Int, timestamp: String) throws -> URL {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("meeting-\(timestamp)-part\(index + 1).wav")
+
+        FileManager.default.createFile(atPath: destination.path,
+                                       contents: WAVRecorder.header(dataByteCount: range.count))
+
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+
+        try output.seekToEnd()
+        try input.seek(toOffset: UInt64(44 + range.lowerBound))
+
+        // 分塊搬移，避免把整段音訊一次讀進記憶體
+        var remaining = range.count
+        while remaining > 0 {
+            let size = min(remaining, 4 * 1024 * 1024)
+            guard let block = try input.read(upToCount: size), !block.isEmpty else { break }
+            try output.write(contentsOf: block)
+            remaining -= block.count
+        }
+
+        return destination
+    }
+
+    /// 拿語者版逐字稿重跑會議記錄，順便讓模型從對話與筆記推斷各代號對應到誰
+    private func inferSpeakerNamesAndRefreshMinutes(timestamp: String, chunks: [[DiarizedSegment]]) async {
+        let transcript = TranscriptFormatter.diarizedSummaryInput(chunks: chunks)
+        let labels = TranscriptFormatter.speakerLabels(chunks: chunks)
+        guard transcript.count >= 30, !labels.isEmpty else { return }
+
+        // 等階段一的摘要落地，否則它可能在我們之後才回來，把語者版的結果蓋掉
+        await minutesTask?.value
+        guard !Task.isCancelled else { return }
+
+        status = "正在用語者逐字稿重新整理會議記錄..."
+
+        do {
+            let result = try await GeminiSummaryService.generateMinutes(
+                apiKey: apiKey,
+                transcript: transcript,
+                speakerLabels: labels,
+                notes: meetingNotes)
+            guard !Task.isCancelled else { return }
+
+            var names: [String: String] = [:]
+            for guess in result.speakers ?? [] {
+                if let name = guess.name, !name.isEmpty {
+                    names[guess.label] = name
+                }
+            }
+
+            self.minutes = result
+            self.speakerNames = names
+
+            let filename = "meeting-\(timestamp)-minutes.md"
+            let desktopURL = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Desktop")
+                .appendingPathComponent(filename)
+            try? GeminiSummaryService.renderMarkdown(result).write(to: desktopURL, atomically: true, encoding: .utf8)
+            self.minutesFileURL = desktopURL
+
+            // 帶著推斷出來的姓名再寫一次逐字稿
+            writeDiarizedTranscript(timestamp: timestamp)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            status = "語者版會議記錄產生失敗：\(message)（語者逐字稿已保存）"
+        }
+    }
+
+    private func writeDiarizedTranscript(timestamp: String) {
+        guard !diarizedChunks.isEmpty else { return }
+
+        let filename = "meeting-\(timestamp)-diarized.md"
+        let desktopURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop")
+            .appendingPathComponent(filename)
+
+        let displayFormatter = DateFormatter()
+        displayFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+
+        let body = TranscriptFormatter.diarizedMarkdown(chunks: diarizedChunks, names: speakerNames)
+        let content = ["# 會議語者逐字稿",
+                       "日期：\(displayFormatter.string(from: Date()))",
+                       "",
+                       "---",
+                       "",
+                       body].joined(separator: "\n")
+
+        do {
+            try content.write(to: desktopURL, atomically: true, encoding: .utf8)
+            status = "語者逐字稿已儲存：~/Desktop/\(filename)"
+        } catch {
+            status = "語者逐字稿寫入失敗：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: - AudioCaptureDelegate
     func didCaptureAudioData(_ data: Data) {
         geminiConnection?.sendAudioChunk(data)
+        wavRecorder.append(data)
     }
     
     func didUpdateApplications(_ apps: [SCRunningApplication]) {
@@ -433,6 +647,11 @@ struct ContentView: View {
                     Toggle("啟用中文語音播放 (即時同傳) 🔊", isOn: $viewModel.enableVoiceTranslation)
                         .toggleStyle(CheckboxToggleStyle())
                         .disabled(viewModel.isTranscribeMode)
+
+                    Toggle("會後產生語者分離逐字稿 👥", isOn: $viewModel.enableDiarization)
+                        .toggleStyle(CheckboxToggleStyle())
+                        .disabled(viewModel.isRunning)
+                        .help("停止後會把整場音訊送去 gemini-3.5-transcribe 批次轉錄，標出 spk_1／spk_2 並嘗試推斷姓名。會額外花費與時間，超過 30 分鐘會自動切段。")
                 }
                 
                 Spacer()
@@ -586,8 +805,8 @@ struct ContentView: View {
             viewModel.refreshApps()
         }
         .overlay(alignment: .bottom) {
-            if viewModel.isGeneratingMinutes {
-                Text("正在整理會議記錄...")
+            if viewModel.isGeneratingMinutes || viewModel.isDiarizing {
+                Text(viewModel.isDiarizing ? viewModel.status : "正在整理會議記錄...")
                     .font(.caption)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)

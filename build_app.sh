@@ -38,6 +38,10 @@ swiftc \
   GeminiLiveConnection.swift \
   LiveSetupConfig.swift \
   TranscriptFormatter.swift \
+  WAVRecorder.swift \
+  AudioChunker.swift \
+  GeminiFilesUploader.swift \
+  GeminiTranscribeService.swift \
   FloatingSubtitleWindow.swift \
   GeminiSummaryService.swift \
   MeetingMinutesView.swift \

@@ -6,10 +6,17 @@ struct ActionItem: Codable {
     let deadline: String?
 }
 
+struct SpeakerGuess: Codable {
+    let label: String
+    let name: String?
+    let evidence: String?
+}
+
 struct MeetingMinutes: Codable {
     let summary: String
     let keyPoints: [String]
     let actionItems: [ActionItem]
+    let speakers: [SpeakerGuess]?
 }
 
 enum GeminiSummaryError: LocalizedError {
@@ -59,7 +66,22 @@ enum GeminiSummaryService {
     }
 
     static func renderMarkdown(_ minutes: MeetingMinutes) -> String {
-        var lines = ["# 會議記錄", "", "## 摘要", minutes.summary, "", "## 討論重點"]
+        var lines = ["# 會議記錄", "", "## 摘要", minutes.summary, ""]
+
+        if let speakers = minutes.speakers, !speakers.isEmpty {
+            lines.append("## 與會者")
+            for speaker in speakers {
+                if let name = speaker.name, !name.isEmpty {
+                    let evidence = speaker.evidence ?? "未說明依據"
+                    lines.append("- **\(name)**（\(speaker.label)）— 依據：\(evidence)")
+                } else {
+                    lines.append("- \(speaker.label) — 逐字稿與筆記中沒有足夠線索指出姓名")
+                }
+            }
+            lines.append("")
+        }
+
+        lines.append("## 討論重點")
 
         if minutes.keyPoints.isEmpty {
             lines.append("（無）")
@@ -86,7 +108,93 @@ enum GeminiSummaryService {
         return lines.joined(separator: "\n")
     }
 
-    static func generateMinutes(apiKey: String, transcript: String) async throws -> MeetingMinutes {
+    static func makeResponseSchema(includeSpeakers: Bool) -> [String: Any] {
+        var properties: [String: Any] = [
+            "summary": ["type": "STRING"],
+            "keyPoints": ["type": "ARRAY", "items": ["type": "STRING"]],
+            "actionItems": [
+                "type": "ARRAY",
+                "items": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "task": ["type": "STRING"],
+                        "owner": ["type": "STRING", "nullable": true],
+                        "deadline": ["type": "STRING", "nullable": true]
+                    ],
+                    "required": ["task"]
+                ]
+            ]
+        ]
+        var required = ["summary", "keyPoints", "actionItems"]
+
+        if includeSpeakers {
+            properties["speakers"] = [
+                "type": "ARRAY",
+                "items": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "label": ["type": "STRING"],
+                        // 找不到線索時必須回 null，而不是硬湊一個名字
+                        "name": ["type": "STRING", "nullable": true],
+                        "evidence": ["type": "STRING", "nullable": true]
+                    ],
+                    "required": ["label"]
+                ]
+            ]
+            required.append("speakers")
+        }
+
+        return ["type": "OBJECT", "properties": properties, "required": required]
+    }
+
+    static func makePrompt(transcript: String, speakerLabels: [String], notes: String) -> String {
+        let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var prompt = """
+        你是一位專業的會議記錄助理。以下是一場會議的逐字稿（依發言順序排列，可能包含不通順或重複之處，請自行判讀語意）。
+        請根據逐字稿內容，整理成結構化的會議記錄，一律以台灣繁體中文輸出：
+        1. summary：一段話總結這場會議討論的主題與結論。
+        2. keyPoints：條列討論過程中的重點，依討論順序排列。
+        3. actionItems：從逐字稿中明確可辨識的待辦事項，每項包含 task（待辦內容）；若逐字稿中有明確提到負責人才填 owner，有明確提到期限才填 deadline，否則留空。若逐字稿中沒有任何明確待辦事項，回傳空陣列，不要臆測。
+        """
+
+        if !speakerLabels.isEmpty {
+            prompt += """
+
+        4. speakers：這份逐字稿每一句前面的代號代表不同的說話者，共有 \(speakerLabels.joined(separator: "、")) 這幾位。
+           請判斷每個代號對應到的真實姓名，每項包含 label（代號）、name（姓名）、evidence（判斷依據）。
+           規則：
+           - 只有在逐字稿或會議筆記中出現明確的稱呼、點名或自我介紹時才填 name，並在 evidence 說明是哪一句讓你這樣判斷。
+           - 不要從語氣、職務內容或發言比重臆測姓名。找不到明確線索時，name 與 evidence 一律回 null。
+           - 每個代號都要出現在 speakers 陣列中，即使推斷不出姓名。
+        """
+
+            if !trimmedNotes.isEmpty {
+                prompt += """
+
+
+        以下是與會者當場手寫的會議筆記，只能用來對應語者姓名，不可以把筆記內容當成有人說過的話寫進摘要或待辦事項：
+
+        會議筆記：
+        \(trimmedNotes)
+        """
+            }
+        }
+
+        prompt += """
+
+
+        逐字稿：
+        \(transcript)
+        """
+
+        return prompt
+    }
+
+    static func generateMinutes(apiKey: String,
+                                transcript: String,
+                                speakerLabels: [String] = [],
+                                notes: String = "") async throws -> MeetingMinutes {
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GeminiSummaryError.emptyTranscript
         }
@@ -95,37 +203,8 @@ enum GeminiSummaryService {
             throw GeminiSummaryError.invalidURL
         }
 
-        let responseSchema: [String: Any] = [
-            "type": "OBJECT",
-            "properties": [
-                "summary": ["type": "STRING"],
-                "keyPoints": ["type": "ARRAY", "items": ["type": "STRING"]],
-                "actionItems": [
-                    "type": "ARRAY",
-                    "items": [
-                        "type": "OBJECT",
-                        "properties": [
-                            "task": ["type": "STRING"],
-                            "owner": ["type": "STRING", "nullable": true],
-                            "deadline": ["type": "STRING", "nullable": true]
-                        ],
-                        "required": ["task"]
-                    ]
-                ]
-            ],
-            "required": ["summary", "keyPoints", "actionItems"]
-        ]
-
-        let prompt = """
-        你是一位專業的會議記錄助理。以下是一場會議的繁體中文逐字稿（依發言順序排列，可能包含不通順或重複之處，請自行判讀語意）。
-        請根據逐字稿內容，整理成結構化的會議記錄：
-        1. summary：一段話總結這場會議討論的主題與結論。
-        2. keyPoints：條列討論過程中的重點，依討論順序排列。
-        3. actionItems：從逐字稿中明確可辨識的待辦事項，每項包含 task（待辦內容）；若逐字稿中有明確提到負責人才填 owner，有明確提到期限才填 deadline，否則留空。若逐字稿中沒有任何明確待辦事項，回傳空陣列，不要臆測。
-
-        逐字稿：
-        \(transcript)
-        """
+        let responseSchema = makeResponseSchema(includeSpeakers: !speakerLabels.isEmpty)
+        let prompt = makePrompt(transcript: transcript, speakerLabels: speakerLabels, notes: notes)
 
         let body: [String: Any] = [
             "contents": [

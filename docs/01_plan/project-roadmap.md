@@ -1,6 +1,6 @@
 # MeetingTranslator 專案路線圖
 
-**目前狀態**：Completed — 純逐字稿模式已完成，測試與打包皆通過
+**目前狀態**：Completed — 語者分離逐字稿已完成，測試與打包皆通過
 **最後更新**：2026-08-28
 
 macOS 原生會議即時翻譯／逐字稿工具。以 ScreenCaptureKit 擷取指定 App 的音訊，透過 Gemini Live API 的雙向 WebSocket 產生即時字幕、翻譯語音與會議記錄。
@@ -9,7 +9,7 @@ macOS 原生會議即時翻譯／逐字稿工具。以 ScreenCaptureKit 擷取�
 
 ## 目前焦點
 
-純逐字稿模式（`gemini-3.5-transcribe-live`）已完成並通過 37 項單元測試與 `build_app.sh` 打包。尚未在真實會議中跑過端對端驗證。
+會後語者分離逐字稿（`gemini-3.5-transcribe` 批次轉錄）已完成並通過 98 項單元測試與 `build_app.sh` 打包。上傳與轉錄本身無法自動化測試，尚未在真實會議中跑過端對端驗證。
 
 ---
 
@@ -23,6 +23,7 @@ macOS 原生會議即時翻譯／逐字稿工具。以 ScreenCaptureKit 擷取�
 | 4 | 會議筆記編輯器、Markdown 即時預覽、會議記錄網頁匯出 | Completed | 2026-07-25 |
 | 5 | 連線狀態競爭條件修正（stateQueue 序列化） | Completed | 2026-07-27 |
 | 6 | 純逐字稿模式（`gemini-3.5-transcribe-live`） | Completed | 2026-08-28 |
+| 7 | 會後語者分離逐字稿與語者姓名推斷（`gemini-3.5-transcribe`） | Completed | 2026-08-28 |
 
 ---
 
@@ -47,12 +48,42 @@ macOS 原生會議即時翻譯／逐字稿工具。以 ScreenCaptureKit 擷取�
 
 ---
 
+## 階段 7：語者分離逐字稿
+
+**目標**：即時逐字稿照舊，停止後在背景把整場音訊送去批次轉錄，額外產出帶語者標籤的逐字稿，並讓 AI 反推各代號對應到誰。
+
+| 任務 | 狀態 |
+|------|------|
+| `WAVRecorder`：把送給 Live API 的 PCM 同步寫成 WAV | Completed |
+| `AudioChunker`：30 分鐘上限的平均切段計算 | Completed |
+| `GeminiFilesUploader`：Files API resumable 上傳、等待 ACTIVE、用完刪除 | Completed |
+| `GeminiTranscribeService`：Interactions API 客戶端與語者分組解析 | Completed |
+| 中英文字詞相接規則（CJK 不加空格、標點不被推開） | Completed |
+| 語者逐字稿 Markdown 與跨段代號命名空間 | Completed |
+| 摘要 prompt／schema 擴充：從逐字稿與會議筆記推斷語者姓名 | Completed |
+| 兩階段匯出：階段一不變，階段二完成後補寫並重新產出網頁 | Completed |
+| UI：預設關閉的開關、分段轉錄進度顯示 | Completed |
+| 測試套件擴充至 98 項 | Completed |
+
+**測試結果**：`./run_tests.sh` 98 項全數通過；`./build_app.sh` 編譯打包成功，無警告。
+
+**設計決策**：
+- 姓名推斷採「有證據才填」，找不到明確稱呼或自我介紹一律回 null，並在會議記錄附上判斷依據；刻意不提供信心分數，避免讓推斷看起來比實際可信。
+- 錄音檔只在勾選時才產生，轉錄成功即刪除；失敗則保留供重試。
+- 雲端副本用完立即刪除，不依賴 Files API 的 48 小時自動過期。
+
+**已知限制**：語者分離只能搭配 `verbatim`，無法同時使用 `smart` 去贅詞；最多 8 位講者且 3 人以上歸屬為實驗性質；切段後語者代號不跨段互通，靠段號命名空間與姓名推斷來銜接。
+
+---
+
 ## 下一步候選
 
-- 端對端實測：以真實會議音訊驗證逐字稿品質與重連續接的漏字狀況。
+- 端對端實測：以真實會議音訊驗證逐字稿品質、重連續接的漏字狀況，以及語者分離與姓名推斷的準確度。
 - `customVocabulary`：讓使用者輸入人名與專有名詞（上限 1,000 條，建議 100 條內）提升辨識率。
 - `languageCodes` 手動指定：已知會議語言時關掉自動偵測，減少誤判。
-- 擴大測試覆蓋：目前只測純函式，音訊重採樣與連線生命週期仍無自動化測試。
+- 擴大測試覆蓋：目前只測純函式，音訊重採樣、連線生命週期與檔案上傳仍無自動化測試。
+- 語者改名：讓使用者把 `spk_1` 手動改成真實姓名再匯出（目前只有 AI 推斷，推不出來就維持代號）。
+- 字詞層級時間戳：批次轉錄本來就會回傳 `start_offset`／`end_offset`，可在逐字稿加上 [00:12] 方便回頭對照。
 
 ---
 

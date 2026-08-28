@@ -19,6 +19,10 @@ swiftc \
   -o "${BUILD_DIR}/run_tests" \
   LiveSetupConfig.swift \
   TranscriptFormatter.swift \
+  WAVRecorder.swift \
+  AudioChunker.swift \
+  GeminiTranscribeService.swift \
+  GeminiSummaryService.swift \
   Tests/main.swift
 
 if [ $? -ne 0 ]; then
