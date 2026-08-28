@@ -466,6 +466,14 @@ do {
         "推斷出姓名時仍以實際代號當對應鍵")
 }
 
+// MARK: - 降級要講出來
+
+check(TranscriptFormatter.hasSpeakerLabels(chunks: [chunkOne]),
+      "有語者代號時回報取得語者資訊")
+check(!TranscriptFormatter.hasSpeakerLabels(
+        chunks: [[DiarizedSegment(speaker: "", text: "Hello world.")]]),
+      "退回整段文字時要能判斷出沒有語者資訊，才不會謊稱成功")
+
 // MARK: - 結果
 
 if failures.isEmpty {

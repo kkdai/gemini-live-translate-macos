@@ -425,6 +425,7 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         let transcript = TranscriptFormatter.diarizedSummaryInput(chunks: chunks)
         let labels = TranscriptFormatter.speakerLabels(chunks: chunks)
         guard transcript.count >= 30, !labels.isEmpty else { return }
+        guard TranscriptFormatter.hasSpeakerLabels(chunks: chunks) else { return }
 
         // 等階段一的摘要落地，否則它可能在我們之後才回來，把語者版的結果蓋掉
         await minutesTask?.value
@@ -476,8 +477,9 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
         let displayFormatter = DateFormatter()
         displayFormatter.dateFormat = "yyyy-MM-dd HH:mm"
 
+        let hasSpeakers = TranscriptFormatter.hasSpeakerLabels(chunks: diarizedChunks)
         let body = TranscriptFormatter.diarizedMarkdown(chunks: diarizedChunks, names: speakerNames)
-        let content = ["# 會議語者逐字稿",
+        let content = [hasSpeakers ? "# 會議語者逐字稿" : "# 會議逐字稿（未取得語者資訊）",
                        "日期：\(displayFormatter.string(from: Date()))",
                        "",
                        "---",
@@ -486,7 +488,11 @@ class TranslatorViewModel: ObservableObject, @preconcurrency AudioCaptureDelegat
 
         do {
             try content.write(to: desktopURL, atomically: true, encoding: .utf8)
-            status = "語者逐字稿已儲存：~/Desktop/\(filename)"
+            // 抓不到字詞標註時會退回整段文字。逐字稿還在，但語者分離等於沒生效，
+            // 這種情況照常回報「已儲存」會讓失敗看起來像成功。
+            status = hasSpeakers
+                ? "語者逐字稿已儲存：~/Desktop/\(filename)"
+                : "逐字稿已儲存，但這次沒有取得語者資訊：~/Desktop/\(filename)"
         } catch {
             status = "語者逐字稿寫入失敗：\(error.localizedDescription)"
         }

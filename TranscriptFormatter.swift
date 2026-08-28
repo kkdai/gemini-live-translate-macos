@@ -68,6 +68,12 @@ enum TranscriptFormatter {
         return "第\(chunkIndex + 1)段-\(speaker)"
     }
 
+    /// 這批結果是否真的帶有語者資訊。抓不到字詞標註時會退回整段文字，
+    /// 那種情況下逐字稿還在、但語者分離等於沒生效，必須講出來而不是照常回報成功。
+    static func hasSpeakerLabels(chunks: [[DiarizedSegment]]) -> Bool {
+        return chunks.contains { chunk in chunk.contains { !$0.speaker.isEmpty } }
+    }
+
     /// 出現過的所有語者代號，依出現順序排列
     static func speakerLabels(chunks: [[DiarizedSegment]]) -> [String] {
         var labels: [String] = []
